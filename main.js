@@ -9,13 +9,37 @@ const {
 } = require("electron");
 
 const path = require("path");
+const fs = require("fs");
 const { autoUpdater } = require("electron-updater");
 
 let mainWindow;
 let selectedSourceId = null;
+let downloadingUpdate = false;
 
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
+
+function getLogPath() {
+  return path.join(app.getPath("userData"), "updater-debug.log");
+}
+
+function writeLog(message, error = null) {
+  let content = `[${new Date().toISOString()}] ${message}\n`;
+
+  if (error) {
+    content += `Mensagem: ${error.message || String(error)}\n`;
+    content += `Código: ${error.code || "não informado"}\n`;
+    content += `Detalhes: ${error.stack || JSON.stringify(error)}\n`;
+  }
+
+  try {
+    fs.appendFileSync(getLogPath(), content + "\n", "utf8");
+  } catch (logError) {
+    console.error("Não foi possível gravar o log:", logError);
+  }
+
+  console.log(content);
+}
 
 async function createWindow() {
   mainWindow = new BrowserWindow({
@@ -36,46 +60,89 @@ async function createWindow() {
   await mainWindow.loadFile("src/index.html");
 }
 
+function showUpdaterError(error) {
+  downloadingUpdate = false;
+
+  writeLog("ERRO NO ATUALIZADOR", error);
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setProgressBar(-1);
+
+    dialog.showMessageBox(mainWindow, {
+      type: "error",
+      title: "Erro na atualização",
+      message: "Não foi possível atualizar o Flight Friends.",
+      detail:
+        `${error.message || String(error)}\n\n` +
+        `O registro completo foi salvo em:\n${getLogPath()}`,
+      buttons: ["OK"]
+    });
+  }
+}
+
 function configureAutoUpdater() {
   if (!app.isPackaged) {
-    console.log("Atualizações automáticas desativadas no modo de desenvolvimento.");
+    console.log("Atualizações desativadas no modo de desenvolvimento.");
     return;
   }
 
+  writeLog(`Aplicativo iniciado. Versão instalada: ${app.getVersion()}`);
+  writeLog("Iniciando verificação de atualizações.");
+
   autoUpdater.on("checking-for-update", () => {
-    console.log("Verificando atualizações...");
+    writeLog("Verificando atualizações no GitHub.");
   });
 
   autoUpdater.on("update-available", async (info) => {
+    writeLog(`Atualização encontrada: ${info.version}`);
+
     const result = await dialog.showMessageBox(mainWindow, {
       type: "info",
       title: "Atualização disponível",
-      message: `Uma nova versão do Flight Friends (${info.version}) está disponível.`,
+      message: `Flight Friends ${info.version} disponível!`,
       detail: "Deseja baixar e instalar esta atualização?",
       buttons: ["Atualizar agora", "Mais tarde"],
       defaultId: 0,
       cancelId: 1
     });
 
-    if (result.response === 0) {
-      autoUpdater.downloadUpdate();
+    if (result.response === 0 && !downloadingUpdate) {
+      downloadingUpdate = true;
+      writeLog(`Usuário iniciou o download da versão ${info.version}.`);
+
+      try {
+        await autoUpdater.downloadUpdate();
+      } catch (error) {
+        writeLog("Falha ao iniciar ou concluir o download.", error);
+      }
     }
   });
 
-  autoUpdater.on("update-not-available", () => {
-    console.log("O Flight Friends já está atualizado.");
+  autoUpdater.on("update-not-available", (info) => {
+    writeLog(`Nenhuma atualização disponível. Versão atual: ${info.version}`);
   });
 
   autoUpdater.on("download-progress", (progress) => {
-    console.log(`Baixando atualização: ${Math.round(progress.percent)}%`);
+    writeLog(`Download em andamento: ${Math.round(progress.percent)}%`);
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setProgressBar(progress.percent / 100);
+    }
   });
 
   autoUpdater.on("update-downloaded", async (info) => {
+    downloadingUpdate = false;
+    writeLog(`Atualização ${info.version} baixada com sucesso.`);
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setProgressBar(-1);
+    }
+
     const result = await dialog.showMessageBox(mainWindow, {
       type: "info",
       title: "Atualização pronta",
-      message: `A versão ${info.version} foi baixada com sucesso.`,
-      detail: "Reinicie o Flight Friends para instalar a atualização.",
+      message: `Flight Friends ${info.version} foi baixado com sucesso!`,
+      detail: "Deseja reiniciar o programa para instalar a atualização?",
       buttons: ["Reiniciar agora", "Depois"],
       defaultId: 0,
       cancelId: 1
@@ -87,12 +154,12 @@ function configureAutoUpdater() {
   });
 
   autoUpdater.on("error", (error) => {
-    console.error("Erro no atualizador:", error);
+    showUpdaterError(error);
   });
 
   setTimeout(() => {
     autoUpdater.checkForUpdates().catch((error) => {
-      console.error("Não foi possível verificar atualizações:", error);
+      writeLog("Falha ao verificar atualizações.", error);
     });
   }, 3000);
 }

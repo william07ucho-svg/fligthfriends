@@ -1,4 +1,3 @@
-
 const CONFIG = window.FLIGHT_CONFIG;
 const $ = id => document.getElementById(id);
 
@@ -27,6 +26,8 @@ let systemVolumeValue = null;
 
 const members = new Set();
 const calls = new Map();
+const outgoingCalls = new WeakSet();
+const callsWithLocalStream = new WeakSet();
 const remoteStreams = new Map();
 const cards = new Map();
 
@@ -223,7 +224,11 @@ function createCard(id, name, stream, local = false) {
   video.srcObject = stream;
 
   video.play().catch(error => {
-    console.warn("Não foi possível reproduzir o vídeo:", error);
+    // O vídeo pode ser removido enquanto o Electron troca ou encerra uma chamada.
+    // AbortError nesse caso é esperado e não representa uma falha real.
+    if (error.name !== "AbortError" && video.isConnected) {
+      console.warn("Não foi possível reproduzir o vídeo:", error);
+    }
   });
 
   const info = document.createElement("div");
@@ -265,6 +270,13 @@ function removeCard(id) {
   const card = cards.get(id);
 
   if (card) {
+    const video = card.querySelector("video");
+
+    if (video) {
+      video.pause();
+      video.srcObject = null;
+    }
+
     card.remove();
     cards.delete(id);
   }
@@ -289,14 +301,39 @@ function removeRemote(id) {
 
 function connectTo(id) {
   if (!peer || id === myPeerId || !members.has(id)) return;
-  if (calls.has(id)) return;
 
-  const call = peer.call(id, localStream || undefined);
+  const existingCall = calls.get(id);
 
-  if (!call) return;
+  if (existingCall) {
+    // Se já existe uma chamada sem nosso vídeo e agora começamos a transmitir,
+    // substituímos a chamada antiga para enviar o novo fluxo de mídia.
+    if (!localStream || callsWithLocalStream.has(existingCall)) {
+      return;
+    }
 
-  calls.set(id, call);
-  configureCall(id, call);
+    calls.delete(id);
+    remoteStreams.delete(id);
+    removeCard(id);
+    existingCall.close();
+  }
+
+  try {
+    const streamToSend = localStream || undefined;
+    const call = peer.call(id, streamToSend);
+
+    if (!call) return;
+
+    calls.set(id, call);
+    outgoingCalls.add(call);
+
+    if (streamToSend) {
+      callsWithLocalStream.add(call);
+    }
+
+    configureCall(id, call);
+  } catch (error) {
+    console.error("Não foi possível iniciar chamada com", id, error);
+  }
 }
 
 function configureCall(id, call) {
@@ -315,26 +352,66 @@ function configureCall(id, call) {
   });
 
   call.on("error", error => {
-    console.error("Erro na chamada:", error);
+    console.error("Erro na chamada com", id, error);
+
+    if (calls.get(id) === call) {
+      calls.delete(id);
+      remoteStreams.delete(id);
+      removeCard(id);
+    }
   });
 }
 
 function handleIncomingCalls() {
   peer.on("call", call => {
     const remoteId = call.peer;
-
     const existingCall = calls.get(remoteId);
 
     if (existingCall) {
-      console.warn("Já existe uma chamada com:", remoteId);
-      call.close();
-      return;
+      // Se os dois pilotos ligarem ao mesmo tempo, os IDs definem
+      // qual chamada permanece: o piloto com ID menor mantém a chamada
+      // que iniciou; o outro aceita a chamada recebida.
+      if (outgoingCalls.has(existingCall)) {
+        if (String(myPeerId).localeCompare(String(remoteId)) < 0) {
+          console.warn(
+            "Chamada duplicada rejeitada; mantendo a chamada iniciada por este piloto:",
+            remoteId
+          );
+          call.close();
+          return;
+        }
+
+        calls.delete(remoteId);
+        remoteStreams.delete(remoteId);
+        removeCard(remoteId);
+        existingCall.close();
+      } else {
+        console.warn("Chamada recebida duplicada rejeitada:", remoteId);
+        call.close();
+        return;
+      }
     }
 
     calls.set(remoteId, call);
     configureCall(remoteId, call);
 
-    call.answer(localStream || undefined);
+    try {
+      const streamToSend = localStream || undefined;
+
+      if (streamToSend) {
+        callsWithLocalStream.add(call);
+      }
+
+      call.answer(streamToSend);
+    } catch (error) {
+      console.error("Não foi possível atender a chamada de", remoteId, error);
+
+      if (calls.get(remoteId) === call) {
+        calls.delete(remoteId);
+      }
+
+      call.close();
+    }
   });
 }
 
