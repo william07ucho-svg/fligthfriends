@@ -1,4 +1,3 @@
-
 const CONFIG = window.FLIGHT_CONFIG;
 const $ = id => document.getElementById(id);
 
@@ -55,6 +54,8 @@ let systemVolumeValue = null;
 
 const members = new Set();
 const calls = new Map();
+const callRetryTimers = new Map();
+const callRetryAttempts = new Map();
 const outgoingCalls = new WeakSet();
 const callsWithScreenStream = new WeakSet();
 const remoteStreams = new Map();
@@ -78,7 +79,72 @@ function clearReconnectTimers() {
   peerFallbackTimer = null;
 }
 
+function clearCallRetry(id, resetAttempts = true) {
+  const timer = callRetryTimers.get(id);
+
+  if (timer) {
+    clearTimeout(timer);
+    callRetryTimers.delete(id);
+  }
+
+  if (resetAttempts) {
+    callRetryAttempts.delete(id);
+  }
+}
+
+function clearAllCallRetries() {
+  for (const timer of callRetryTimers.values()) {
+    clearTimeout(timer);
+  }
+
+  callRetryTimers.clear();
+  callRetryAttempts.clear();
+}
+
+function scheduleCallRetry(id, currentSession = sessionId) {
+  if (
+    !id ||
+    !isCurrentSession(currentSession) ||
+    manualLeave ||
+    !joined ||
+    !members.has(id) ||
+    callRetryTimers.has(id)
+  ) {
+    return;
+  }
+
+  const attempts = callRetryAttempts.get(id) || 0;
+  const delay = Math.min(2000 * Math.pow(2, attempts), 15000);
+
+  callRetryAttempts.set(id, attempts + 1);
+
+  console.warn(
+    `Nova tentativa de áudio com ${id} em ${Math.round(delay / 1000)} segundos.`
+  );
+
+  const timer = setTimeout(() => {
+    callRetryTimers.delete(id);
+
+    if (
+      !isCurrentSession(currentSession) ||
+      manualLeave ||
+      !joined ||
+      !peerReady ||
+      !members.has(id) ||
+      calls.has(id)
+    ) {
+      return;
+    }
+
+    connectTo(id);
+  }, delay);
+
+  callRetryTimers.set(id, timer);
+}
+
 function closeAllCalls() {
+  clearAllCallRetries();
+
   for (const [id, call] of calls) {
     calls.delete(id);
     remoteStreams.delete(id);
@@ -347,8 +413,6 @@ async function startVoiceAudio() {
           video: false
         });
 
-      // Impede que uma solicitação antiga ative o microfone
-      // depois que o usuário saiu ou iniciou outra sessão.
       if (
         token !== voiceStartToken ||
         !isCurrentSession(currentSession) ||
@@ -425,7 +489,6 @@ async function startVoiceAudio() {
 }
 
 function stopVoiceAudio() {
-  // Invalida qualquer solicitação de microfone pendente.
   voiceStartToken++;
   voiceStartPromise = null;
 
@@ -448,7 +511,7 @@ function stopVoiceAudio() {
 }
 
 // =====================================================
-// CARTÕES DOS PILOTOS
+// CARTÕES DE VÍDEO E ÁUDIO
 // =====================================================
 
 function createCard(id, name, stream, local = false) {
@@ -557,6 +620,7 @@ function displayRemote(id, stream) {
 }
 
 function removeRemote(id) {
+  clearCallRetry(id);
   remoteStreams.delete(id);
   removeCard(id);
 
@@ -589,6 +653,7 @@ function configureCall(id, call, currentSession) {
       return;
     }
 
+    clearCallRetry(id);
     displayRemote(id, stream);
   });
 
@@ -603,6 +668,7 @@ function configureCall(id, call, currentSession) {
     calls.delete(id);
     remoteStreams.delete(id);
     removeCard(id);
+    scheduleCallRetry(id, currentSession);
   });
 
   call.on("error", error => {
@@ -618,6 +684,7 @@ function configureCall(id, call, currentSession) {
     calls.delete(id);
     remoteStreams.delete(id);
     removeCard(id);
+    scheduleCallRetry(id, currentSession);
   });
 }
 
@@ -632,6 +699,8 @@ function connectTo(id) {
   ) {
     return;
   }
+
+  clearCallRetry(id, false);
 
   const existingCall = calls.get(id);
 
@@ -666,7 +735,10 @@ function connectTo(id) {
   try {
     const call = peer.call(id, streamToSend);
 
-    if (!call) return;
+    if (!call) {
+      scheduleCallRetry(id, sessionId);
+      return;
+    }
 
     const currentSession = sessionId;
 
@@ -685,6 +757,8 @@ function connectTo(id) {
       id,
       error
     );
+
+    scheduleCallRetry(id, sessionId);
   }
 }
 
@@ -749,6 +823,8 @@ function handleIncomingCalls(currentPeer) {
       const streamToSend = localStream || voiceStream;
 
       if (streamToSend) {
+        clearCallRetry(remoteId, false);
+
         if (localStream) {
           callsWithScreenStream.add(call);
         }
@@ -774,6 +850,7 @@ function handleIncomingCalls(currentPeer) {
       }
 
       call.close();
+      scheduleCallRetry(remoteId, currentSession);
     }
   });
 }
@@ -1113,6 +1190,14 @@ function createPeer(currentSession) {
         "O outro piloto não está disponível."
       );
 
+      const unavailablePeerId = [...members].find(id =>
+        error.message && error.message.includes(id)
+      );
+
+      if (unavailablePeerId) {
+        scheduleCallRetry(unavailablePeerId, currentSession);
+      }
+
     } else {
       setConnection(false, "Erro PeerJS");
     }
@@ -1385,6 +1470,7 @@ function connectRoomSocket(roomName, currentSession) {
 
       if (data.type === "peer-left") {
         members.delete(data.peerId);
+        clearCallRetry(data.peerId);
 
         removeRemote(data.peerId);
 
@@ -1503,6 +1589,7 @@ async function joinRoom() {
   const currentSession = sessionId;
 
   clearReconnectTimers();
+  clearAllCallRetries();
 
   closeRoomSocket(
     "Nova tentativa de entrada na sala."
@@ -1868,6 +1955,7 @@ function leaveRoom() {
   roomReconnectBlocked = true;
 
   clearReconnectTimers();
+  clearAllCallRetries();
 
   closeRoomSocket("Piloto saiu da sala.");
 
