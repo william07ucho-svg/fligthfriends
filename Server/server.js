@@ -31,26 +31,78 @@ app.get("/health", (req, res) => {
 });
 
 // =====================================================
-// SERVIDOR PEERJS
+// WEBSOCKET DO PEERJS (SEM CAPTURAR TODAS AS ROTAS)
 // =====================================================
+
+let peerWss = null;
+let peerWebSocketPath = null;
 
 const peerServer = ExpressPeerServer(server, {
   path: "/",
   proxied: true,
-  debug: false
+  debug: false,
+
+  createWebSocketServer: options => {
+    peerWebSocketPath = options.path;
+
+    peerWss = new WebSocket.Server({
+      noServer: true,
+      maxPayload: 65536
+    });
+
+    return peerWss;
+  }
 });
 
 app.use("/peerjs", peerServer);
 
 // =====================================================
-// SERVIDOR WEBSOCKET
+// WEBSOCKET DAS SALAS
 // =====================================================
 
 const wss = new WebSocket.Server({
-  server,
-  path: "/rooms",
+  noServer: true,
   maxPayload: 65536
 });
+
+// =====================================================
+// ENCAMINHAMENTO CENTRAL DAS CONEXÕES
+// =====================================================
+
+server.on("upgrade", (request, socket, head) => {
+  let pathname;
+
+  try {
+    pathname = new URL(
+      request.url,
+      `http://${request.headers.host || "localhost"}`
+    ).pathname;
+  } catch {
+    socket.destroy();
+    return;
+  }
+
+  if (pathname === "/rooms") {
+    wss.handleUpgrade(request, socket, head, ws => {
+      wss.emit("connection", ws, request);
+    });
+    return;
+  }
+
+  if (peerWss && pathname === peerWebSocketPath) {
+    peerWss.handleUpgrade(request, socket, head, ws => {
+      peerWss.emit("connection", ws, request);
+    });
+    return;
+  }
+
+  console.log(`WebSocket não reconhecido: ${pathname}`);
+  socket.destroy();
+});
+
+// =====================================================
+// FUNÇÕES DAS SALAS
+// =====================================================
 
 function send(socket, data) {
   if (socket.readyState === WebSocket.OPEN) {
@@ -98,9 +150,20 @@ function leaveRoom(socket) {
   socket.peerId = null;
 }
 
+// =====================================================
+// CONEXÕES DAS SALAS
+// =====================================================
+
 wss.on("connection", socket => {
   socket.room = null;
   socket.peerId = null;
+  socket.isAlive = true;
+
+  console.log("Conexão WebSocket de salas recebida.");
+
+  socket.on("pong", () => {
+    socket.isAlive = true;
+  });
 
   socket.on("message", message => {
     let data;
@@ -199,7 +262,7 @@ wss.on("connection", socket => {
 });
 
 // =====================================================
-// MANUTENÇÃO DE CONEXÕES
+// MANUTENÇÃO DAS CONEXÕES
 // =====================================================
 
 const heartbeat = setInterval(() => {
@@ -214,14 +277,9 @@ const heartbeat = setInterval(() => {
   });
 }, 30000);
 
-wss.on("connection", socket => {
-  socket.isAlive = true;
-  socket.on("pong", () => {
-    socket.isAlive = true;
-  });
+server.on("close", () => {
+  clearInterval(heartbeat);
 });
-
-wss.on("close", () => clearInterval(heartbeat));
 
 // =====================================================
 // INICIALIZAÇÃO
@@ -230,4 +288,6 @@ wss.on("close", () => clearInterval(heartbeat));
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`Flight Friends online na porta ${PORT}`);
   console.log("PeerJS e salas WebSocket ativos na mesma porta.");
+  console.log(`WebSocket das salas: /rooms`);
+  console.log(`WebSocket do PeerJS: ${peerWebSocketPath}`);
 });
