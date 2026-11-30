@@ -1,7 +1,6 @@
-
 window.FLIGHT_CONFIG = {
-  PEER_SERVER_URL: "https://fligthfriends.onrender.com",
-  ROOMS_SERVER_URL: "wss://fligthfriends.onrender.com/rooms",
+  PEER_SERVER_URL: "http://localhost:3001",
+  ROOMS_SERVER_URL: "ws://localhost:3000/rooms",
 
   ICE_SERVERS: [
     { urls: "stun:stun.l.google.com:19302" }

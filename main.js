@@ -12,6 +12,11 @@ const path = require("path");
 const fs = require("fs");
 const { autoUpdater } = require("electron-updater");
 
+app.commandLine.appendSwitch(
+  "autoplay-policy",
+  "no-user-gesture-required"
+);
+
 let mainWindow;
 let selectedSourceId = null;
 let downloadingUpdate = false;

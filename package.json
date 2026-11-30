@@ -1,6 +1,6 @@
 {
   "name": "flight-friends",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Compartilhamento de voos do Microsoft Flight Simulator",
   "main": "main.js",
   "author": "Flight Friends",
@@ -38,16 +38,19 @@
       "package.json"
     ],
     "win": {
-  "target": ["nsis", "portable"],
-  "icon": "assets/icon.ico",
-  "artifactName": "Flight-Friends-${version}.${ext}"
-},
-"nsis": {
-  "oneClick": false,
-  "allowToChangeInstallationDirectory": true,
-  "createDesktopShortcut": true,
-  "createStartMenuShortcut": true
-},
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "Flight-Friends-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
     "portable": {
       "artifactName": "FlightFriends-Portable.exe"
     }
