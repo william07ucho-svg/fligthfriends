@@ -11,6 +11,10 @@ const app = express();
 const server = http.createServer(app);
 const rooms = new Map();
 
+function log(message) {
+  console.log(`[${new Date().toISOString()}] ${message}`);
+}
+
 // =====================================================
 // ROTAS HTTP
 // =====================================================
@@ -31,7 +35,7 @@ app.get("/health", (req, res) => {
 });
 
 // =====================================================
-// WEBSOCKET DO PEERJS (SEM CAPTURAR TODAS AS ROTAS)
+// WEBSOCKET DO PEERJS
 // =====================================================
 
 let peerWss = null;
@@ -66,7 +70,7 @@ const wss = new WebSocket.Server({
 });
 
 // =====================================================
-// ENCAMINHAMENTO CENTRAL DAS CONEXÕES
+// ENCAMINHAMENTO DAS CONEXÕES
 // =====================================================
 
 server.on("upgrade", (request, socket, head) => {
@@ -96,7 +100,7 @@ server.on("upgrade", (request, socket, head) => {
     return;
   }
 
-  console.log(`WebSocket não reconhecido: ${pathname}`);
+  log(`WebSocket não reconhecido: ${pathname}`);
   socket.destroy();
 });
 
@@ -121,8 +125,10 @@ function broadcast(room, data, excludedSocket = null) {
   });
 }
 
-function leaveRoom(socket) {
-  if (!socket.room || !socket.peerId) return;
+function leaveRoom(socket, reason = "desconexão") {
+  if (!socket.room || !socket.peerId) {
+    return;
+  }
 
   const room = socket.room;
   const peerId = socket.peerId;
@@ -134,6 +140,11 @@ function leaveRoom(socket) {
     if (member && member.socket === socket) {
       clients.delete(peerId);
 
+      log(
+        `SAÍDA: piloto ${peerId} saiu da sala ${room}. ` +
+        `Motivo: ${reason}. Restantes: ${clients.size}`
+      );
+
       broadcast(room, {
         type: "peer-left",
         peerId,
@@ -142,7 +153,13 @@ function leaveRoom(socket) {
 
       if (clients.size === 0) {
         rooms.delete(room);
+        log(`Sala ${room} removida: nenhum piloto restante.`);
       }
+    } else {
+      log(
+        `ATENÇÃO: registro de ${peerId} não corresponde ` +
+        `ao WebSocket que tentou sair da sala ${room}.`
+      );
     }
   }
 
@@ -159,7 +176,7 @@ wss.on("connection", socket => {
   socket.peerId = null;
   socket.isAlive = true;
 
-  console.log("Conexão WebSocket de salas recebida.");
+  log("Nova conexão WebSocket de salas recebida.");
 
   socket.on("pong", () => {
     socket.isAlive = true;
@@ -252,13 +269,30 @@ wss.on("connection", socket => {
       count: clients.size
     }, socket);
 
-    console.log(
-      `Piloto ${peerId} entrou na sala ${room}. Total: ${clients.size}`
+    log(
+      `ENTRADA: piloto ${peerId} entrou na sala ${room}. ` +
+      `Total: ${clients.size}.`
     );
   });
 
-  socket.on("close", () => leaveRoom(socket));
-  socket.on("error", () => leaveRoom(socket));
+  socket.on("close", (code, reason) => {
+    log(
+      `WEBSOCKET FECHADO: ID ${socket.peerId || "não registrado"}; ` +
+      `sala ${socket.room || "nenhuma"}; código ${code}; ` +
+      `motivo: ${reason.toString() || "não informado"}.`
+    );
+
+    leaveRoom(socket, `close ${code}`);
+  });
+
+  socket.on("error", error => {
+    log(
+      `ERRO WEBSOCKET: ID ${socket.peerId || "não registrado"}; ` +
+      `sala ${socket.room || "nenhuma"}; erro: ${error.message}`
+    );
+
+    leaveRoom(socket, "erro WebSocket");
+  });
 });
 
 // =====================================================
@@ -268,8 +302,15 @@ wss.on("connection", socket => {
 const heartbeat = setInterval(() => {
   wss.clients.forEach(socket => {
     if (socket.isAlive === false) {
-      leaveRoom(socket);
-      return socket.terminate();
+      log(
+        `HEARTBEAT: conexão sem resposta. ` +
+        `ID ${socket.peerId || "não registrado"}; ` +
+        `sala ${socket.room || "nenhuma"}. Encerrando conexão.`
+      );
+
+      leaveRoom(socket, "heartbeat sem resposta");
+      socket.terminate();
+      return;
     }
 
     socket.isAlive = false;
@@ -286,8 +327,8 @@ server.on("close", () => {
 // =====================================================
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`Flight Friends online na porta ${PORT}`);
-  console.log("PeerJS e salas WebSocket ativos na mesma porta.");
-  console.log(`WebSocket das salas: /rooms`);
-  console.log(`WebSocket do PeerJS: ${peerWebSocketPath}`);
+  log(`Flight Friends online na porta ${PORT}`);
+  log("PeerJS e salas WebSocket ativos na mesma porta.");
+  log("WebSocket das salas: /rooms");
+  log(`WebSocket do PeerJS: ${peerWebSocketPath}`);
 });
