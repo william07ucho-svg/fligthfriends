@@ -54,6 +54,48 @@ const peerServer = ExpressPeerServer(server, {
       maxPayload: 65536
     });
 
+    // Registra conexões recebidas pelo PeerJS.
+    peerWss.on("connection", (socket, request) => {
+      const remoteAddress = request.socket.remoteAddress || "desconhecido";
+
+      log(
+        `PEERJS CONEXÃO: endereço ${remoteAddress}; ` +
+        `caminho ${request.url || "não informado"}.`
+      );
+
+      socket.on("message", message => {
+        try {
+          const data = JSON.parse(message.toString());
+
+          log(
+            `PEERJS MENSAGEM: tipo ${data.type || "desconhecido"}; ` +
+            `origem ${data.src || "não informada"}; ` +
+            `destino ${data.dst || "não informado"}.`
+          );
+        } catch {
+          log("PEERJS MENSAGEM: mensagem recebida não reconhecida.");
+        }
+      });
+
+      socket.on("close", (code, reason) => {
+        log(
+          `PEERJS WEBSOCKET FECHADO: endereço ${remoteAddress}; ` +
+          `código ${code}; motivo ${reason.toString() || "não informado"}.`
+        );
+      });
+
+      socket.on("error", error => {
+        log(
+          `PEERJS ERRO WEBSOCKET: endereço ${remoteAddress}; ` +
+          `erro ${error.message}.`
+        );
+      });
+    });
+
+    peerWss.on("error", error => {
+      log(`PEERJS ERRO NO SERVIDOR WEBSOCKET: ${error.message}`);
+    });
+
     return peerWss;
   }
 });
@@ -94,13 +136,15 @@ server.on("upgrade", (request, socket, head) => {
   }
 
   if (peerWss && pathname === peerWebSocketPath) {
+    log(`PEERJS UPGRADE: conexão recebida em ${pathname}.`);
+
     peerWss.handleUpgrade(request, socket, head, ws => {
       peerWss.emit("connection", ws, request);
     });
     return;
   }
 
-  log(`WebSocket não reconhecido: ${pathname}`);
+  log(`WEBSOCKET NÃO RECONHECIDO: ${pathname}`);
   socket.destroy();
 });
 
